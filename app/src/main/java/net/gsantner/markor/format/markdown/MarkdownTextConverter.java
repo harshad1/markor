@@ -40,6 +40,7 @@ import com.vladsch.flexmark.html.renderer.LinkResolverContext;
 import com.vladsch.flexmark.parser.Parser;
 import com.vladsch.flexmark.util.ast.Document;
 import com.vladsch.flexmark.util.ast.Node;
+import com.vladsch.flexmark.util.data.DataKey;
 import com.vladsch.flexmark.util.data.MutableDataHolder;
 import com.vladsch.flexmark.util.data.MutableDataSet;
 import com.vladsch.flexmark.util.html.MutableAttributes;
@@ -47,6 +48,7 @@ import com.vladsch.flexmark.util.misc.Extension;
 
 import net.gsantner.markor.R;
 import net.gsantner.markor.format.TextConverterBase;
+import net.gsantner.markor.frontend.textview.TextViewUtils;
 import net.gsantner.markor.model.AppSettings;
 import net.gsantner.opoc.util.GsContextUtils;
 
@@ -57,6 +59,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -151,6 +154,8 @@ public class MarkdownTextConverter extends TextConverterBase {
     );
     public static final Parser flexmarkParser = Parser.builder().extensions(flexmarkExtensions).build();
     public static final HtmlRenderer flexmarkRenderer = HtmlRenderer.builder().extensions(flexmarkExtensions).build();
+    private static final DataKey<Map<Integer, Integer>> CHECKBOX_SOURCE_OFFSETS =
+            new DataKey<>("MARKOR_CHECKBOX_SOURCE_OFFSETS", Collections.emptyMap());
 
     //########################
     //## Others
@@ -171,7 +176,6 @@ public class MarkdownTextConverter extends TextConverterBase {
         options.set(Parser.EXTENSIONS, flexmarkExtensions);
         final String sourceMarkup = markup;
         final Document sourceDocument = flexmarkParser.parse(sourceMarkup);
-        final List<Integer> checkboxSourceIndices = getCheckboxSourceIndices(sourceDocument);
 
         options.set(Parser.SPACE_IN_LINK_URLS, true); // Allow links like [this](some filename with spaces.md)
 
@@ -183,16 +187,15 @@ public class MarkdownTextConverter extends TextConverterBase {
         options.set(GitLabExtension.RENDER_BLOCK_MATH, false);
 
         // Checkboxes by default disabled/readonly, unusable thus for "holiday pack list" with temporary checking
-        final String checkedCheckbox = "<input type=checkbox class=task-list-item-checkbox checked=checked style='accent-color: #F04B4B;' />";
+        final String checkedCheckbox = "<input type=checkbox class=task-list-item-checkbox data-markor-task checked=checked style='accent-color: #F04B4B;' />";
         options.set(TaskListExtension.ITEM_NOT_DONE_MARKER, checkedCheckbox.replace("checked=checked", ""))
                 .set(TaskListExtension.ITEM_DONE_MARKER, checkedCheckbox);
-        if (!checkboxSourceIndices.isEmpty()) {
-            onLoadJs += "var checkboxSourceIndices=" + checkboxSourceIndices + ";"
-                    + "var boxes=document.querySelectorAll('input.task-list-item-checkbox');"
-                    + "for(var i=0;i<boxes.length&&i<checkboxSourceIndices.length;i++){"
-                    + "boxes[i].markorSourceIndex=checkboxSourceIndices[i];"
-                    + "boxes[i].addEventListener('change',function(){Android.webViewJavascriptCallback(['markdown-checkbox',String(this.markorSourceIndex),this.checked?'true':'false']);});}";
-        }
+        onLoadJs += "var boxes=document.querySelectorAll('input[data-markor-task]');"
+                + "for(var i=0;i<boxes.length;i++){"
+                + "var row=boxes[i].closest('li');var offset=row&&row.getAttribute('data-markor-offset');"
+                + "if(offset===null){boxes[i].disabled=true;continue;}"
+                + "boxes[i].markorSourceIndex=offset;"
+                + "boxes[i].addEventListener('change',function(){Android.webViewJavascriptCallback(['markdown-checkbox',String(this.markorSourceIndex),this.checked?'true':'false']);});}";
 
         // GFM table parsing
         options.set(TablesExtension.WITH_CAPTION, false)
@@ -329,6 +332,7 @@ public class MarkdownTextConverter extends TextConverterBase {
         ////////////
         // Markup parsing - afterwards = HTML
         Document document = sourceMarkup.equals(markup) ? sourceDocument : flexmarkParser.parse(markup);
+        options.set(CHECKBOX_SOURCE_OFFSETS, getCheckboxSourceOffsets(sourceDocument, document, sourceMarkup, markup));
         converted = fmaText + flexmarkRenderer.builder(options).build().render(document);
 
         // After render changes: Fixes for Footnotes (converter creates footnote + <br> + ref#(click) --> remove line break)
@@ -385,10 +389,26 @@ public class MarkdownTextConverter extends TextConverterBase {
         return sb.toString();
     }
 
-    private static List<Integer> getCheckboxSourceIndices(final Document document) {
-        final List<Integer> indices = new ArrayList<>();
-        collectCheckboxSourceIndices(document, indices);
-        return indices;
+    private static Map<Integer, Integer> getCheckboxSourceOffsets(final Document source, final Document rendered, final String sourceText, final String renderedText) {
+        final List<Integer> sourceOffsets = new ArrayList<>();
+        collectCheckboxSourceIndices(source, sourceOffsets);
+        final List<Integer> renderedOffsets = source == rendered ? sourceOffsets : new ArrayList<>();
+        if (source != rendered) {
+            collectCheckboxSourceIndices(rendered, renderedOffsets);
+        }
+        final Map<Integer, Integer> offsets = new HashMap<>();
+        if (sourceOffsets.size() == renderedOffsets.size()) {
+            for (int i = 0; i < sourceOffsets.size(); i++) {
+                final int from = sourceOffsets.get(i);
+                final int to = renderedOffsets.get(i);
+                // Preprocessing can shift offsets. Only bind tasks whose marker and first line still agree.
+                if (source == rendered || sourceText.substring(from, TextViewUtils.getLineEnd(sourceText, from)).trim()
+                        .equals(renderedText.substring(to, TextViewUtils.getLineEnd(renderedText, to)).trim())) {
+                    offsets.put(to, from);
+                }
+            }
+        }
+        return offsets;
     }
 
     private static void collectCheckboxSourceIndices(final Node parent, final List<Integer> indices) {
@@ -471,9 +491,11 @@ public class MarkdownTextConverter extends TextConverterBase {
 
     private static class LineNumberIdProvider implements AttributeProvider {
         private final Document document;
+        private final Map<Integer, Integer> checkboxSourceOffsets;
 
-        LineNumberIdProvider(final Document document) {
+        LineNumberIdProvider(final Document document, final Map<Integer, Integer> checkboxSourceOffsets) {
             this.document = document;
+            this.checkboxSourceOffsets = checkboxSourceOffsets;
         }
 
         @Override
@@ -486,6 +508,12 @@ public class MarkdownTextConverter extends TextConverterBase {
             // Offsets of such nodes still refer to the source text, so the line number is correct.
             final int lineNumber = document.getLineNumber(node.getStartOffset());
             attributes.addValue("line", "" + lineNumber);
+            if (node instanceof TaskListItem) {
+                final Integer offset = checkboxSourceOffsets.get(((TaskListItem) node).getMarkerSuffix().getStartOffset() + 1);
+                if (offset != null) {
+                    attributes.addValue("data-markor-offset", offset.toString());
+                }
+            }
         }
     }
 
@@ -508,7 +536,7 @@ public class MarkdownTextConverter extends TextConverterBase {
 
         @Override
         public @NotNull AttributeProvider apply(@NotNull LinkResolverContext context) {
-            return new LineNumberIdProvider(context.getDocument());
+            return new LineNumberIdProvider(context.getDocument(), CHECKBOX_SOURCE_OFFSETS.get(context.getOptions()));
         }
     }
 
