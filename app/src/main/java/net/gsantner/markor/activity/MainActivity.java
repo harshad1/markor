@@ -137,8 +137,11 @@ public class MainActivity extends MarkorBaseActivity implements GsFileBrowserFra
         final File fallback = _appSettings.getFolderToLoadByMenuId(_appSettings.getAppStartupFolderMenuId());
         final Intent intent = getIntent();
         final boolean showRequested = intent.getBooleanExtra(Document.EXTRA_SHOW_IN_FILEBROWSER, false);
-        _startFolder = MarkorContextUtils.getValidIntentFile(intent, fallback);
-        if (!GsFileUtils.isDirectory(_startFolder) || showRequested) {
+        _startFolder = MarkorContextUtils.getValidIntentFile(intent, showRequested ? null : fallback);
+        if (showRequested && _startFolder == null) {
+            Toast.makeText(this, R.string.error_could_not_open_file, Toast.LENGTH_SHORT).show();
+            _startFolder = fallback;
+        } else if (!GsFileUtils.isDirectory(_startFolder) || showRequested) {
             _showFile = _startFolder;
             _startFolder = _startFolder.getParentFile();
         }
@@ -235,12 +238,15 @@ public class MainActivity extends MarkorBaseActivity implements GsFileBrowserFra
     protected void onNewIntent(final Intent intent) {
         super.onNewIntent(intent);
         final File file = MarkorContextUtils.getValidIntentFile(intent, null);
+        final boolean showRequested = intent.getBooleanExtra(Document.EXTRA_SHOW_IN_FILEBROWSER, false);
+        if (showRequested && file == null) {
+            Toast.makeText(this, R.string.error_could_not_open_file, Toast.LENGTH_SHORT).show();
+        }
         if (_notebook != null && file != null) {
             hideKeyboard();
             _viewPager.setCurrentItem(tabIdToPos(R.id.nav_notebook), false);
-            final boolean showRequested = intent.getBooleanExtra(Document.EXTRA_SHOW_IN_FILEBROWSER, false);
             if (showRequested || !GsFileUtils.isDirectory(file)) {
-                _notebook.getAdapter().showFile(file);
+                _notebook.getAdapter().showFile(file, showRequested);
             } else {
                 _notebook.getAdapter().setCurrentFolder(file);
             }
@@ -538,8 +544,9 @@ public class MainActivity extends MarkorBaseActivity implements GsFileBrowserFra
                     }
 
                     if (_showFile != null && adapter != null) {
-                        adapter.showFile(_showFile);
+                        final File file = _showFile;
                         _showFile = null;
+                        adapter.showFile(file, getIntent().getBooleanExtra(Document.EXTRA_SHOW_IN_FILEBROWSER, false));
                     }
                 }
 

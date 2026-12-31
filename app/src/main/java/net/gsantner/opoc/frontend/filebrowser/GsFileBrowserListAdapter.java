@@ -87,6 +87,7 @@ public class GsFileBrowserListAdapter extends RecyclerView.Adapter<GsFileBrowser
     private final List<File> _adapterDataFiltered; // Filtered list of current folder
     private final Set<File> _currentSelection;
     private File _fileToShowAfterNextLoad;
+    private File _revealedFile;
     private File _currentFolder;
     private File _goUpFile;
     private final Context _context;
@@ -630,14 +631,22 @@ public class GsFileBrowserListAdapter extends RecyclerView.Adapter<GsFileBrowser
 
     // Switch to folder and show the file
     public void showFile(final File file) {
-        if (file == null || !file.exists() || _recyclerView == null) {
+        showFile(file, false);
+    }
+
+    public void showFile(final File file, final boolean reveal) {
+        final File dir = file == null ? null : file.getParentFile();
+        if (dir == null || !file.exists() || _recyclerView == null) {
+            if (reveal) {
+                Toast.makeText(_context, R.string.error_could_not_open_file, Toast.LENGTH_SHORT).show();
+            }
             return;
         }
 
-        final File dir = file.getParentFile();
-        if (dir != null) {
-            loadFolder(dir, file);
+        if (reveal) {
+            _revealedFile = file;
         }
+        loadFolder(dir, file);
     }
 
     private void postScrollToAndFlash(final File file, final int loadGeneration) {
@@ -710,6 +719,9 @@ public class GsFileBrowserListAdapter extends RecyclerView.Adapter<GsFileBrowser
         }
 
         final File currentFolder = _currentFolder;
+        if (_revealedFile != null && !_revealedFile.getParentFile().equals(currentFolder)) {
+            _revealedFile = null;
+        }
         final int loadGeneration = ++_loadGeneration;
 
         _dopt.listener.onFsViewerFolderLoad(currentFolder);
@@ -725,13 +737,15 @@ public class GsFileBrowserListAdapter extends RecyclerView.Adapter<GsFileBrowser
             final File toShow = show == null ? _fileToShowAfterNextLoad : show;
             _fileToShowAfterNextLoad = null;
             final RecyclerView recyclerView = _recyclerView;
+            final File revealedFile = _revealedFile;
             _executorService.getQueue().clear();
-            _executorService.execute(() -> _loadFolder(currentFolder, folderChanged, toShow, loadGeneration, recyclerView));
+            _executorService.execute(() -> _loadFolder(currentFolder, folderChanged, toShow, revealedFile, loadGeneration, recyclerView));
         }
     }
 
     // This function is not called on the main thread
     private void _loadFolder(final File folder, final boolean folderChanged, final @Nullable File toShow,
+                             final @Nullable File revealedFile,
                              final int loadGeneration, final RecyclerView recyclerView) {
         if (loadGeneration != _loadGeneration) {
             return;
@@ -774,7 +788,14 @@ public class GsFileBrowserListAdapter extends RecyclerView.Adapter<GsFileBrowser
             GsCollectionUtils.addAll(newData, folder.listFiles());
         }
 
-        GsCollectionUtils.keepIf(newData, this::accept);
+        GsCollectionUtils.keepIf(newData, file -> file.equals(revealedFile) || accept(file));
+        if (revealedFile != null && revealedFile.equals(toShow) && !newData.contains(revealedFile)) {
+            recyclerView.post(() -> {
+                if (loadGeneration == _loadGeneration) {
+                    Toast.makeText(_context, R.string.error_could_not_open_file, Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
         GsCollectionUtils.deduplicate(newData);
 
         // Don't sort recent or virtual container items - use the default order
@@ -796,7 +817,7 @@ public class GsFileBrowserListAdapter extends RecyclerView.Adapter<GsFileBrowser
         if (folderChanged || modSumChanged || !adapterData.equals(_adapterData)) {
             final String filterQuery = _filter.getQuery();
             final ArrayList<File> filteredData = new ArrayList<>();
-            _filter.filter(adapterData, filteredData, filterQuery, goUp);
+            _filter.filter(adapterData, filteredData, filterQuery, goUp, revealedFile);
 
             recyclerView.post(() -> {
                 if (loadGeneration != _loadGeneration) {
@@ -811,11 +832,11 @@ public class GsFileBrowserListAdapter extends RecyclerView.Adapter<GsFileBrowser
                 if (filterQuery.equals(_filter.getQuery())) {
                     _adapterDataFiltered.addAll(filteredData);
                 } else {
-                    _filter.filter(adapterData, _adapterDataFiltered, _filter.getQuery(), goUp);
+                    _filter.filter(adapterData, _adapterDataFiltered, _filter.getQuery(), goUp, revealedFile);
                 }
                 _currentSelection.retainAll(_adapterDataFiltered);
                 _prevModSum = modSum;
-                _filter.updateSource(loadGeneration, _adapterData, _goUpFile);
+                _filter.updateSource(loadGeneration, _adapterData, _goUpFile, revealedFile);
 
                 if (folderChanged) {
                     _fileIdMap.clear();
@@ -849,13 +870,13 @@ public class GsFileBrowserListAdapter extends RecyclerView.Adapter<GsFileBrowser
                     return;
                 }
                 final ArrayList<File> filteredData = new ArrayList<>();
-                _filter.filter(_adapterData, filteredData, _filter.getQuery(), _goUpFile);
+                _filter.filter(_adapterData, filteredData, _filter.getQuery(), _goUpFile, revealedFile);
                 if (!filteredData.equals(_adapterDataFiltered)) {
                     _adapterDataFiltered.clear();
                     _adapterDataFiltered.addAll(filteredData);
                     notifyDataSetChanged();
                 }
-                _filter.updateSource(loadGeneration, _adapterData, _goUpFile);
+                _filter.updateSource(loadGeneration, _adapterData, _goUpFile, revealedFile);
                 postScrollToAndFlash(toShow, loadGeneration);
             });
         }
@@ -913,7 +934,7 @@ public class GsFileBrowserListAdapter extends RecyclerView.Adapter<GsFileBrowser
     //########################
     private static class StringFilter extends Filter {
         private final GsFileBrowserListAdapter _adapter;
-        private volatile FilterData _source = new FilterData(0, "", null, new ArrayList<>());
+        private volatile FilterData _source = new FilterData(0, "", null, null, new ArrayList<>());
         private volatile String _lastFilter = "";
 
         private StringFilter(final GsFileBrowserListAdapter adapter) {
@@ -929,9 +950,9 @@ public class GsFileBrowserListAdapter extends RecyclerView.Adapter<GsFileBrowser
 
             _lastFilter = query;
             final FilterData source = _source;
-            filter(source.files, filtered, query, source.goUpFile);
+            filter(source.files, filtered, query, source.goUpFile, source.revealedFile);
 
-            results.values = new FilterData(source.loadGeneration, query, source.goUpFile, filtered);
+            results.values = new FilterData(source.loadGeneration, query, source.goUpFile, source.revealedFile, filtered);
             results.count = filtered.size();
             return results;
         }
@@ -940,17 +961,17 @@ public class GsFileBrowserListAdapter extends RecyclerView.Adapter<GsFileBrowser
             return _lastFilter;
         }
 
-        private void updateSource(final int loadGeneration, final List<File> files, final File goUpFile) {
-            _source = new FilterData(loadGeneration, "", goUpFile, new ArrayList<>(files));
+        private void updateSource(final int loadGeneration, final List<File> files, final File goUpFile, final File revealedFile) {
+            _source = new FilterData(loadGeneration, "", goUpFile, revealedFile, new ArrayList<>(files));
         }
 
-        private void filter(final List<File> all, final List<File> filtered, final String query, final File alwaysInclude) {
+        private void filter(final List<File> all, final List<File> filtered, final String query, final File goUpFile, final File revealedFile) {
             filtered.clear();
             if (query.isEmpty()) {
                 filtered.addAll(all);
             } else {
                 for (final File file : all) {
-                    if (file.equals(alwaysInclude) || file.getName().toLowerCase(Locale.getDefault()).contains(query)) {
+                    if (file.equals(goUpFile) || file.equals(revealedFile) || file.getName().toLowerCase(Locale.getDefault()).contains(query)) {
                         filtered.add(file);
                     }
                 }
@@ -972,12 +993,14 @@ public class GsFileBrowserListAdapter extends RecyclerView.Adapter<GsFileBrowser
             final int loadGeneration;
             final String query;
             final File goUpFile;
+            final File revealedFile;
             final List<File> files;
 
-            FilterData(final int loadGeneration, final String query, final File goUpFile, final List<File> files) {
+            FilterData(final int loadGeneration, final String query, final File goUpFile, final File revealedFile, final List<File> files) {
                 this.loadGeneration = loadGeneration;
                 this.query = query;
                 this.goUpFile = goUpFile;
+                this.revealedFile = revealedFile;
                 this.files = files;
             }
         }
