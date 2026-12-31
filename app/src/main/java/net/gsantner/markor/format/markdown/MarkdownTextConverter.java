@@ -190,12 +190,16 @@ public class MarkdownTextConverter extends TextConverterBase {
         final String checkedCheckbox = "<input type=checkbox class=task-list-item-checkbox data-markor-task checked=checked style='accent-color: #F04B4B;' />";
         options.set(TaskListExtension.ITEM_NOT_DONE_MARKER, checkedCheckbox.replace("checked=checked", ""))
                 .set(TaskListExtension.ITEM_DONE_MARKER, checkedCheckbox);
-        onLoadJs += "var boxes=document.querySelectorAll('input[data-markor-task]');"
-                + "for(var i=0;i<boxes.length;i++){"
-                + "var row=boxes[i].closest('li');var offset=row&&row.getAttribute('data-markor-offset');"
-                + "if(offset===null){boxes[i].disabled=true;continue;}"
-                + "boxes[i].markorSourceIndex=offset;"
-                + "boxes[i].addEventListener('change',function(){Android.webViewJavascriptCallback(['markdown-checkbox',String(this.markorSourceIndex),this.checked?'true':'false']);});}";
+        if (!sourceMarkup.isEmpty()) {
+            onLoadJs += "var checkboxSourceIndices=[];"
+                    + "var boxes=Array.from(document.querySelectorAll('input[data-markor-task]')).filter(function(box){"
+                    + "var row=box.closest('li');var offset=row&&row.getAttribute('data-markor-offset');"
+                    + "if(offset===null){box.disabled=true;return false;}"
+                    + "checkboxSourceIndices.push(offset);return true;});"
+                    + "for(var i=0;i<boxes.length&&i<checkboxSourceIndices.length;i++){"
+                    + "boxes[i].markorSourceIndex=checkboxSourceIndices[i];"
+                    + "boxes[i].addEventListener('change',function(){Android.webViewJavascriptCallback(['markdown-checkbox',String(this.markorSourceIndex),this.checked?'true':'false']);});}";
+        }
 
         // GFM table parsing
         options.set(TablesExtension.WITH_CAPTION, false)
